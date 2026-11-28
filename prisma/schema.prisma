@@ -1,0 +1,133 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Note that some adapters may set a maximum length for the String type by default, please ensure your strings are long
+// enough when changing adapters.
+// See https://www.prisma.io/docs/orm/reference/prisma-schema-reference#string for more information
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Session {
+  id            String    @id
+  shop          String
+  state         String
+  isOnline      Boolean   @default(false)
+  scope         String?
+  expires       DateTime?
+  accessToken   String
+  userId        BigInt?
+  firstName     String?
+  lastName      String?
+  email         String?
+  accountOwner  Boolean   @default(false)
+  locale        String?
+  collaborator  Boolean?  @default(false)
+  emailVerified Boolean?  @default(false)
+  refreshToken        String?
+  refreshTokenExpires DateTime?
+}
+
+model Shop {
+  id          String        @id @default(cuid())
+  domain      String        @unique
+  active      Boolean       @default(true)
+  createdAt   DateTime      @default(now())
+  configs     ProgramConfig[]
+  customers   Customer[]
+  ledger      LedgerEntry[]
+  redemptions Redemption[]
+}
+
+/// Append-only history of a shop's program rules. The highest `version` is live.
+/// Ledger rows record the version they were earned under, so editing rules never rewrites history.
+model ProgramConfig {
+  id        String   @id @default(cuid())
+  shopId    String
+  version   Int
+  config    Json
+  createdAt DateTime @default(now())
+  shop      Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@unique([shopId, version])
+}
+
+/// We store only Shopify's customer id and points. Names/emails are fetched live from Shopify.
+model Customer {
+  id                String        @id @default(cuid())
+  shopId            String
+  shopifyCustomerId String // Shopify GID
+  balance           Int           @default(0) // cache of SUM(ledger.points); the ledger is the truth
+  tier              String?
+  createdAt         DateTime      @default(now())
+  shop              Shop          @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  ledger            LedgerEntry[]
+  redemptions       Redemption[]
+
+  @@unique([shopId, shopifyCustomerId])
+}
+
+enum LedgerType {
+  EARN
+  REFUND_REVERSAL
+  REDEEM
+  REDEEM_REVERSAL
+  ADJUST
+}
+
+model LedgerEntry {
+  id              String     @id @default(cuid())
+  shopId          String
+  customerId      String
+  type            LedgerType
+  points          Int // signed
+  orderId         String?
+  ruleId          String?
+  configVersion   Int?
+  reversesEntryId String? // for REFUND_REVERSAL: the EARN entry being clawed back
+  idempotencyKey  String
+  meta            Json? // rule name, base points, multiplier, spend basis, refunded amount, reason...
+  createdAt       DateTime   @default(now())
+  shop            Shop       @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  customer        Customer   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@unique([shopId, idempotencyKey])
+  @@index([shopId, orderId])
+  @@index([customerId, createdAt])
+  @@index([shopId, createdAt])
+}
+
+enum RedemptionStatus {
+  PENDING // code issued, points reserved
+  USED // an order used the code
+  EXPIRED // code expired unused, points returned
+  FAILED // Shopify refused to create the code, points returned
+}
+
+/// A points -> discount code conversion. Points are deducted when the code is issued.
+model Redemption {
+  id                String           @id @default(cuid())
+  shopId            String
+  customerId        String
+  requestId         String // client-generated; makes double clicks safe
+  code              String
+  shopifyDiscountId String?
+  points            Int
+  discountType      String // fixed_amount | percentage | free_shipping
+  amountMinor       Int?
+  status            RedemptionStatus @default(PENDING)
+  expiresAt         DateTime
+  usedOrderId       String?
+  createdAt         DateTime         @default(now())
+  shop              Shop             @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  customer          Customer         @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@unique([shopId, requestId])
+  @@unique([shopId, code])
+  @@index([status, expiresAt])
+}
