@@ -173,6 +173,26 @@ try {
   const s3 = await D.sweepExpiredRedemptions(mockAdmin({ usage: { [secondRow.code]: 1 } }), shopDomain);
   check("expired code that Shopify says was used is NOT refunded", second.ok && s3.markedUsed === 1 && s3.refunded === 0 && (await balanceOf(shop.id, cust(8))) === bal1, s3);
 
+  // ---------------------------------------------------------------- POS redemption (same redeemPoints the POS modal calls)
+  // A till sale has no shipping yet, and the subtotal is the POS cart's: $40 sale,
+  // 500 points -> $5 off, 50% cap -> code only works on a $10+ subtotal.
+  // (Restore the rate + 50% cap: the catalog section above saved a config
+  // without maxPercentOfOrderBp, so the minimum-subtotal assertion would not hold.
+  // The default seeded config has no cap either — the cap comes from the
+  // program save in the earning section above.)
+  await R.saveConfig(shop.id, {
+    ...config,
+    timezone: "UTC",
+    redemption: { rate: { points: 100, valueMinor: 100 }, minPoints: 100, stepPoints: 100, maxPercentOfOrderBp: 5000 },
+  });
+  const posBefore = await balanceOf(shop.id, cust(8));
+  await R.applyAdjustment({ shopId: shop.id, customerId: (await prisma.customer.findFirstOrThrow({ where: { shopId: shop.id, shopifyCustomerId: cust(8) } })).id, points: 500, reason: "top up", requestId: "topup-8-pos" });
+  const posAdmin = mockAdmin();
+  const pos = await D.redeemPoints(posAdmin, { shopDomain, customerGid: cust(8), requestId: "req-pos-0001", cartSubtotalMinor: 4000, shippingMinor: 0, decimals: 2, request: { kind: "rate", points: 500 } });
+  const posSent = posAdmin.calls.find((c: any) => c.query.includes("discountCodeBasicCreate"))?.variables?.d;
+  check("POS redeem 500 points -> $5 code, balance back to before the top-up", pos.ok && pos.pointsSpent === 500 && pos.balance === posBefore, pos);
+  check("POS code: $5.00, one use, locked to the customer, min subtotal $10.00", posSent?.customerGets?.value?.discountAmount?.amount === "5.00" && posSent?.usageLimit === 1 && posSent?.customerSelection?.customers?.add?.[0] === cust(8) && posSent?.minimumRequirement?.subtotal?.greaterThanOrEqualToSubtotal === "10.00", posSent);
+
   // ---------------------------------------------------------------- global invariant
   const customers = await prisma.customer.findMany({ where: { shopId: shop.id } });
   let drift = 0;
