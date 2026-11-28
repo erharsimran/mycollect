@@ -1,0 +1,15 @@
+api_version = "2025-07"
+
+[[extensions]]
+type = "pos_ui_extension"
+name = "RewardHub POS"
+handle = "rewards-pos"
+description = "Redeem a customer's RewardHub points for a discount at the till"
+
+[[extensions.targeting]]
+target = "pos.home.tile.render"
+module = "./src/Tile.jsx"
+
+[[extensions.targeting]]
+target = "pos.home.modal.render"
+module = "./src/Modal.jsx"
