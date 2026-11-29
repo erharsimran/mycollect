@@ -1,0 +1,88 @@
+# This file stores configurations for your Shopify app.
+client_id = "3710b97b9dd7757ebb8e1fbeadfeeee9"
+name = "mycollect"
+application_url = "https://example.com"
+embedded = true
+
+[access_scopes]
+# read_customers/read_orders: earn points from orders, look up customers
+# write_discounts: create single-use discount codes when customers spend points
+# write_app_proxy: storefront widget talks to the app through /apps/rewardhub
+# write_products: only needed by the template's demo "generate a product" button; remove with it later
+scopes = "read_customers,read_orders,write_app_proxy,write_discounts,write_products"
+
+[app_proxy]
+url = "https://example.com/proxy"
+subpath = "rewardhub"
+prefix = "apps"
+
+[auth]
+redirect_urls = [
+  "https://example.com/auth/callback",
+  "https://example.com/auth/shopify/callback",
+  "https://example.com/api/auth/callback"
+]
+[webhooks]
+api_version = "2026-10"
+
+  # Handled by: /app/routes/webhooks.app.uninstalled.tsx
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/uninstalled"
+  topics = ["app/uninstalled"]
+
+  # Handled by: /app/routes/webhooks.app.scopes_update.tsx
+  [[webhooks.subscriptions]]
+  topics = [ "app/scopes_update" ]
+  uri = "/webhooks/app/scopes_update"
+
+  # Handled by: /app/routes/webhooks.orders.paid.tsx
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/orders/paid"
+  topics = ["orders/paid"]
+
+  # Handled by: /app/routes/webhooks.refunds.create.tsx
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/refunds/create"
+  topics = ["refunds/create"]
+
+  # Mandatory compliance topic for public apps only
+  # See: https://shopify.dev/docs/apps/build/privacy-law-compliance
+  # [[webhooks.subscriptions]]
+  # uri = "/webhooks/customers/data_request"
+  # compliance_topics = ["customers/data_request"]
+
+  # [[webhooks.subscriptions]]
+  # uri = "/webhooks/customers/redact"
+  # compliance_topics = ["customers/redact"]
+
+  # [[webhooks.subscriptions]]
+  # uri = "/webhooks/shop/redact"
+  # compliance_topics = ["shop/redact"]
+
+# Only receive Events when a variant's price changes and the product status is active.
+# See: https://shopify.dev/docs/apps/build/events-webhooks
+[events]
+api_version = "2026-10"
+
+  [[events.subscription]]
+  handle = "product-price-change"
+  topic = "Product"
+  actions = ["update"]
+  triggers = ["product.variants.price", "product.variants.compareAtPrice"]
+  uri = "/webhooks/products/update"
+  query = """
+  query product_variant_price_change($productId: ID!, $variantsId: ID!) {
+    product(id: $productId) {
+      id
+      title
+      status
+    }
+    productVariant(id: $variantsId) {
+      id
+      title
+      price
+      compareAtPrice
+    }
+  }
+  """
+  query_filter = "product.status:'ACTIVE'"

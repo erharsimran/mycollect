@@ -1,0 +1,125 @@
+/* Rewards widget — RewardHub storefront.
+ *
+ * Small and plain on purpose: the widget inherits the theme's fonts
+ * and text colour, and only the accent (set by the merchant in the
+ * block settings, via --rh-accent) is ours. Nothing here should fight
+ * the theme.
+ */
+
+.rh-widget {
+  font-family: inherit;
+  color: inherit;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 10px;
+  padding: 16px;
+  margin: 16px 0;
+  background: transparent;
+}
+
+.rh-widget__heading {
+  font-size: 1.1em;
+  margin: 0 0 8px;
+}
+
+.rh-widget__balance {
+  margin: 0 0 12px;
+}
+
+.rh-widget__points {
+  font-weight: 700;
+}
+
+.rh-widget__value {
+  opacity: 0.8;
+}
+
+.rh-widget__label {
+  display: block;
+  font-size: 0.9em;
+  margin-bottom: 6px;
+}
+
+.rh-widget__quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.rh-widget__quick-btn {
+  font: inherit;
+  font-size: 0.85em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.rh-widget__quick-btn:hover {
+  border-color: var(--rh-accent, #1a1a1a);
+}
+
+.rh-widget__row {
+  display: flex;
+  gap: 8px;
+}
+
+.rh-widget__input {
+  font: inherit;
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+}
+
+.rh-widget__button {
+  font: inherit;
+  padding: 8px 14px;
+  border: none;
+  border-radius: 6px;
+  background: var(--rh-accent, #1a1a1a);
+  color: var(--rh-accent-text, #ffffff);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rh-widget__button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.rh-widget__button--ghost {
+  background: transparent;
+  color: inherit;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+}
+
+.rh-widget__preview,
+.rh-widget__note,
+.rh-widget__checkin-note {
+  font-size: 0.9em;
+  opacity: 0.85;
+  margin: 8px 0 0;
+}
+
+.rh-widget__code {
+  margin-top: 12px;
+  padding: 10px;
+  border: 1px dashed rgba(128, 128, 128, 0.5);
+  border-radius: 6px;
+}
+
+.rh-widget__code p {
+  margin: 0 0 8px;
+}
+
+.rh-widget__error {
+  color: #b3261e;
+  font-size: 0.9em;
+  margin: 8px 0 0;
+}

@@ -1,0 +1,157 @@
+// Prisma schema for RewardHub / mycollect — Slice 1.
+// PostgreSQL is the target from day one: the ledger's uniqueness guarantees
+// (one earn per order, one redemption per code) only mean something if the
+// database enforces them, and SQLite's file-per-app model doesn't fit a
+// multi-tenant app that will eventually run one database for many shops.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Session {
+  id            String    @id
+  shop          String
+  state         String
+  isOnline      Boolean   @default(false)
+  scope         String?
+  expires       DateTime?
+  accessToken   String
+  userId        BigInt?
+  firstName     String?
+  lastName      String?
+  email         String?
+  accountOwner  Boolean   @default(false)
+  locale        String?
+  collaborator  Boolean?  @default(false)
+  emailVerified Boolean?  @default(false)
+  refreshToken        String?
+  refreshTokenExpires DateTime?
+}
+
+// One row per Shopify store that installed the app. Every other table
+// carries shopId, so a query that forgets the shop filter can still only
+// ever touch one shop's rows when it joins through here — per-shop
+// isolation is a schema property, not just a convention in the routes.
+model Shop {
+  id        String   @id @default(cuid())
+  shop      String   @unique // e.g. "harsyntra.myshopify.com"
+  name      String?
+  createdAt DateTime @default(now())
+
+  configs     ProgramConfig[]
+  customers   Customer[]
+  ledger      LedgerEntry[]
+  redemptions Redemption[]
+}
+
+// Append-only program history. A shop's rules are never edited in place:
+// saving new rules writes a new row with version = previous + 1, and the
+// highest version is the live one. That way a ledger row can record the
+// configVersion it was earned under, and an old order's points can always
+// be explained by the rules that were live when it happened.
+model ProgramConfig {
+  id        String   @id @default(cuid())
+  shopId    String
+  shop      Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  version   Int
+  config    Json // validated ProgramConfigData (see app/engine/config.ts)
+  createdAt DateTime @default(now())
+
+  @@unique([shopId, version])
+  @@index([shopId])
+}
+
+// One row per Shopify customer, per shop. We deliberately store only the
+// Shopify customer GID plus a cached balance — names and emails are fetched
+// live from Shopify when the admin needs them, so we never hold a stale
+// copy of personal data.
+model Customer {
+  id                  String   @id @default(cuid())
+  shopId              String
+  shop                Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  shopifyCustomerGid  String // e.g. "gid://shopify/Customer/123"
+  balance             Int      @default(0) // cached sum of ledger rows; see app/engine
+  tier                String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  ledger      LedgerEntry[]
+  redemptions Redemption[]
+
+  @@unique([shopId, shopifyCustomerGid])
+  @@index([shopId])
+}
+
+enum LedgerType {
+  EARN
+  REFUND_REVERSAL
+  REDEEM
+  REDEEM_REVERSAL
+  ADJUST
+}
+
+// The ledger is the source of truth. A customer's balance is a cached sum
+// of these rows — it is never written directly except by the engine, inside
+// the same transaction that writes the row, so the two can never drift.
+// idempotencyKey is unique per shop: a retried webhook with the same key
+// hits the unique constraint instead of earning twice.
+model LedgerEntry {
+  id             String     @id @default(cuid())
+  shopId         String
+  shop           Shop       @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  customerId     String
+  customer       Customer   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  type           LedgerType
+  points         Int // signed: EARN/ADJUST positive, REDEEM/REFUND_REVERSAL negative
+  orderId        String? // Shopify order GID, for EARN / REFUND_REVERSAL rows
+  idempotencyKey String // e.g. "earn:<orderGid>" or "redeem:<redemptionId>"
+  configVersion  Int // program version the points were computed under
+  metadata       Json?
+  createdAt      DateTime   @default(now())
+
+  @@unique([shopId, idempotencyKey])
+  @@index([shopId, customerId])
+  @@index([orderId])
+}
+
+enum RedemptionStatus {
+  PENDING // points reserved, code not yet used (or, for POS, hold not yet settled)
+  USED
+  EXPIRED
+  FAILED
+}
+
+enum RedemptionChannel {
+  online // Shopify discount code, created by the route after the engine reserves points
+  pos // in-store: no Shopify code at all, points held until the till settles
+}
+
+// One row per redemption attempt. Points are reserved the moment this row
+// is created (a REDEEM ledger row in the same transaction), and only
+// returned if the code creation fails, the code expires, or a POS hold is
+// cancelled. If Shopify says the code was used, the points stay spent —
+// the ledger, not the code, is what the customer sees.
+model Redemption {
+  id                 String            @id @default(cuid())
+  shopId             String
+  shop               Shop              @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  customerId         String
+  customer           Customer          @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  points             Int
+  amountCents        Int // discount value in cents
+  discountCode       String // online: the Shopify code; pos: a local hold reference
+  status             RedemptionStatus  @default(PENDING)
+  channel            RedemptionChannel
+  expiresAt          DateTime
+  usedAt             DateTime?
+  shopifyDiscountId  String?
+  createdAt          DateTime          @default(now())
+
+  @@unique([shopId, discountCode])
+  @@index([shopId, customerId])
+}

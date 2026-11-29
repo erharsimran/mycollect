@@ -1,0 +1,105 @@
+{% comment %}
+  Rewards widget — RewardHub storefront block.
+
+  The block renders a hidden mount point plus the widget assets.
+  rewardhub.js reveals the widget ONLY after a successful balance call
+  for a logged-in customer. Nobody logged in, or the balance call
+  fails, and the block stays invisible — a broken widget must never
+  show an error box on the storefront.
+
+  The cart subtotal is passed through so a redemption can be checked
+  against the program's max-percent cap. It is the current cart's
+  total; on pages without a cart it is 0 and the script omits it.
+{% endcomment %}
+
+<div
+  id="rh-widget"
+  class="rh-widget"
+  style="display: none; --rh-accent: {{ block.settings.accent_color }}; --rh-accent-text: {{ block.settings.button_text_color }};"
+  data-rh-heading="{{ block.settings.heading | escape }}"
+  data-rh-show-checkin="{{ block.settings.show_check_in }}"
+  data-rh-currency="{{ shop.currency }}"
+  data-rh-cart-subtotal-cents="{{ cart.total_price }}"
+>
+  <h3 class="rh-widget__heading" data-rh-heading-text></h3>
+
+  <p class="rh-widget__balance">
+    <span class="rh-widget__points" data-rh-points></span>
+    <span class="rh-widget__value" data-rh-value></span>
+  </p>
+
+  <form class="rh-widget__redeem" data-rh-redeem-form>
+    <label class="rh-widget__label" for="rh-points-input">Points to redeem</label>
+    <div class="rh-widget__quick" data-rh-quick></div>
+    <div class="rh-widget__row">
+      <input
+        id="rh-points-input"
+        class="rh-widget__input"
+        data-rh-points-input
+        type="number"
+        min="1"
+        step="1"
+        inputmode="numeric"
+        placeholder="e.g. 500"
+      >
+      <button class="rh-widget__button" type="submit">Get code</button>
+    </div>
+    <p class="rh-widget__preview" data-rh-preview></p>
+  </form>
+
+  <div class="rh-widget__code" data-rh-code-box hidden>
+    <p>Your code: <strong data-rh-code></strong></p>
+    <button class="rh-widget__button rh-widget__button--ghost" type="button" data-rh-copy>
+      Copy code
+    </button>
+    <p class="rh-widget__note" data-rh-code-note></p>
+  </div>
+
+  <p class="rh-widget__error" data-rh-error hidden></p>
+
+  <button
+    class="rh-widget__button rh-widget__button--ghost"
+    type="button"
+    data-rh-checkin
+    hidden
+  >
+    Check in today
+  </button>
+  <p class="rh-widget__checkin-note" data-rh-checkin-note></p>
+</div>
+
+{{ 'rewardhub.css' | asset_url | stylesheet_tag }}
+{{ 'rewardhub.js' | asset_url | script_tag }}
+
+{% schema %}
+{
+  "name": "Rewards",
+  "target": "section",
+  "settings": [
+    {
+      "type": "text",
+      "id": "heading",
+      "label": "Heading",
+      "default": "My Rewards"
+    },
+    {
+      "type": "checkbox",
+      "id": "show_check_in",
+      "label": "Show daily check-in button",
+      "default": true
+    },
+    {
+      "type": "color",
+      "id": "accent_color",
+      "label": "Accent colour",
+      "default": "#1a1a1a"
+    },
+    {
+      "type": "color",
+      "id": "button_text_color",
+      "label": "Button text colour",
+      "default": "#ffffff"
+    }
+  ]
+}
+{% endschema %}
