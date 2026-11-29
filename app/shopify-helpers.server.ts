@@ -117,3 +117,28 @@ export async function getCodeUsage(admin: AdminApiContext, code: string): Promis
   if (!node) return { found: false, usageCount: 0 };
   return { found: true, usageCount: node.codeDiscount?.asyncUsageCount ?? 0 };
 }
+
+export interface CustomerHit {
+  id: string; // numeric id
+  name: string;
+  email: string | null;
+  phone: string | null;
+}
+
+/** Find customers by name, email or phone (cashier lookup). */
+export async function searchCustomers(admin: AdminApiContext, text: string): Promise<CustomerHit[]> {
+  const res = await admin.graphql(
+    `#graphql
+    query RewardHubSearchCustomers($q: String!) {
+      customers(first: 8, query: $q) { nodes { id displayName email phone } }
+    }`,
+    { variables: { q: text } }
+  );
+  const json = (await res.json()) as { data?: { customers?: { nodes?: { id: string; displayName?: string; email?: string; phone?: string }[] } } };
+  return (json.data?.customers?.nodes ?? []).map((n) => ({
+    id: n.id.split("/").pop() ?? n.id,
+    name: n.displayName || "Customer",
+    email: n.email ?? null,
+    phone: n.phone ?? null,
+  }));
+}

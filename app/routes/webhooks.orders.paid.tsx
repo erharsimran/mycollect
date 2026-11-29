@@ -2,15 +2,14 @@ import type { ActionFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import { applyEarnEvent, getActiveConfig, getOrCreateShop } from "../rewards.server";
 import { markRedemptionsUsed } from "../redemption.server";
-import { configNeedsProductLookup, loadProductMeta, orderPaidFromPayload } from "../shopify-mappers.server";
+import { configNeedsProductLookup, loadProductMeta, orderPaidFromPayload, redemptionCodesFromPayload } from "../shopify-mappers.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { shop, payload, admin } = await authenticate.webhook(request);
   const orderGid = `gid://shopify/Order/${payload.id}`;
 
   // Codes used on this order are final: their points stay spent.
-  const codes = (payload.discount_codes ?? []).map((d: { code?: string }) => d.code ?? "");
-  await markRedemptionsUsed(shop, codes, orderGid);
+  await markRedemptionsUsed(shop, redemptionCodesFromPayload(payload), orderGid);
 
   let products = new Map();
   if (admin && payload.customer?.id) {

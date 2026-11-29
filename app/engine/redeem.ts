@@ -105,3 +105,71 @@ export function redemptionOptions(config: ProgramConfig, balance: number) {
     catalog: r.catalog.map((i) => ({ ...i, affordable: balance >= i.pointsCost })),
   };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Planning helpers for cashier screens ("how much would you like to use?").
+// They mirror computeRedemption's rules so what the screen offers is exactly what the server accepts.
+
+export interface PlanRules {
+  rate: { points: number; valueMinor: number };
+  minPoints: number;
+  stepPoints: number;
+  maxPercentOfOrderBp: number;
+}
+export interface PlanContext {
+  balance: number;
+  saleMinor: number;
+}
+export interface RedeemPlan {
+  /** points to request */
+  points: number;
+  /** discount the customer gets, in minor units */
+  amountMinor: number;
+}
+
+const capMinorOf = (r: PlanRules, c: PlanContext) => Math.floor((c.saleMinor * r.maxPercentOfOrderBp) / 10000);
+
+/** Cheapest valid redemption worth at least `wantMinor`, or null if the sale/balance/rules don't allow it. */
+export function planForAmount(r: PlanRules, c: PlanContext, wantMinor: number): RedeemPlan | null {
+  if (!(wantMinor > 0) || c.saleMinor <= 0) return null;
+  const step = Math.max(1, r.stepPoints);
+  let pts = Math.ceil((wantMinor * r.rate.points) / r.rate.valueMinor);
+  pts = Math.ceil(pts / step) * step;
+  pts = Math.max(pts, Math.ceil(r.minPoints / step) * step);
+  const amountMinor = Math.floor((pts * r.rate.valueMinor) / r.rate.points);
+  if (amountMinor <= 0 || pts > c.balance || amountMinor > capMinorOf(r, c)) return null;
+  return { points: pts, amountMinor };
+}
+
+/** The most the customer can use on this sale. */
+export function maxPlan(r: PlanRules, c: PlanContext): RedeemPlan | null {
+  if (c.saleMinor <= 0) return null;
+  const step = Math.max(1, r.stepPoints);
+  const capPoints = Math.floor((capMinorOf(r, c) * r.rate.points) / r.rate.valueMinor);
+  let usable = Math.min(c.balance, capPoints);
+  usable -= usable % step;
+  if (usable <= 0 || usable < r.minPoints) return null;
+  const amountMinor = Math.floor((usable * r.rate.valueMinor) / r.rate.points);
+  return amountMinor > 0 ? { points: usable, amountMinor } : null;
+}
+
+const INCREMENTS = [1, 2, 5, 10, 20, 25, 50, 100, 250, 500, 1000];
+
+/**
+ * Round-money choices ($5, $10, $15...). Picks the smallest whole-currency increment that
+ * leaves at most `maxOptions` buttons, and only offers amounts that cost an exact number of points.
+ */
+export function evenMoneyOptions(r: PlanRules, c: PlanContext, unitMinor: number, maxOptions = 8): RedeemPlan[] {
+  const top = Math.min(capMinorOf(r, c), c.saleMinor, Math.floor((c.balance * r.rate.valueMinor) / r.rate.points));
+  if (top < unitMinor) return [];
+  for (const inc of INCREMENTS) {
+    const incMinor = inc * unitMinor;
+    const out: RedeemPlan[] = [];
+    for (let a = incMinor; a <= top; a += incMinor) {
+      const plan = planForAmount(r, c, a);
+      if (plan && plan.amountMinor === a) out.push(plan);
+    }
+    if (out.length > 0 && out.length <= maxOptions) return out;
+  }
+  return [];
+}

@@ -74,6 +74,20 @@ export default function Overview() {
       <s-button slot="primary-action" href="/app/program">
         Edit program
       </s-button>
+      <s-button slot="secondary-actions" href="/app/counter">
+        Open counter (in store)
+      </s-button>
+
+      <s-section heading="Selling in store?">
+        <s-stack direction="block" gap="base">
+          <s-text>Add the customer to the sale in POS, then open the Counter to use their points as a discount.</s-text>
+          <s-stack direction="inline">
+            <s-button variant="primary" href="/app/counter">
+              Open Counter
+            </s-button>
+          </s-stack>
+        </s-stack>
+      </s-section>
 
       {fresh && (
         <s-section heading="Get started">

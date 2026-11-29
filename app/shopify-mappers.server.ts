@@ -84,3 +84,20 @@ export function configNeedsProductLookup(config: { earnRules: any[] }): boolean 
     (r) => r.enabled && r.reward.type === "per_currency" && (used(r.reward.scope?.include) || used(r.reward.scope?.exclude))
   );
 }
+
+const RH_CODE = /RH-[A-HJKMNP-Z2-9]{5}-[A-HJKMNP-Z2-9]{5}/gi;
+
+/**
+ * Our redemption codes on a paid order. Online: a real discount code. In store: a manual cart
+ * discount that the Counter page names "RewardHub RH-XXXXX-XXXXX".
+ */
+export function redemptionCodesFromPayload(payload: any): string[] {
+  const found = new Set<string>();
+  for (const d of payload?.discount_codes ?? []) if (d?.code) found.add(String(d.code).toUpperCase());
+  for (const a of payload?.discount_applications ?? []) {
+    for (const text of [a?.title, a?.description, a?.code]) {
+      for (const m of String(text ?? "").matchAll(RH_CODE)) found.add(m[0].toUpperCase());
+    }
+  }
+  return [...found];
+}

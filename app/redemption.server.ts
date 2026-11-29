@@ -14,7 +14,13 @@ import { createDiscountCode, getCodeUsage } from "./shopify-helpers.server";
 
 export type RedeemOutcome =
   | { ok: true; code: string; pointsSpent: number; balance: number; expiresAt: string; discountType: string; amountMinor: number | null }
-  | { ok: false; reason: RedeemError | "discount_creation_failed" | "request_failed_earlier" };
+  | { ok: false; reason: RedeemError | "discount_creation_failed" | "request_failed_earlier" | "not_available_in_store" };
+
+/**
+ * In-store (POS) redemptions have no Shopify discount code: the cashier app applies a manual cart
+ * discount named after our code. Points are held this long while the sale is rung up.
+ */
+const POS_HOLD_MINUTES = 180;
 
 /** Grace before sweeping: an order placed right at expiry may not have reached us yet. */
 const SWEEP_GRACE_MS = 15 * 60_000;
@@ -29,8 +35,11 @@ export async function redeemPoints(
     cartSubtotalMinor: number;
     shippingMinor: number;
     decimals: number;
+    /** "pos" = in-store: no Shopify code is created; fixed-amount discounts only. */
+    channel?: "online" | "pos";
   }
 ): Promise<RedeemOutcome> {
+  const pos = args.channel === "pos";
   const shop = await getOrCreateShop(args.shopDomain);
   const { config } = await getActiveConfig(shop.id);
 
@@ -43,6 +52,10 @@ export async function redeemPoints(
     if (prior) return { kind: "existing" as const, prior, balance: (await tx.customer.findUniqueOrThrow({ where: { id: customer.id } })).balance };
 
     const fresh = await tx.customer.findUniqueOrThrow({ where: { id: customer.id } });
+    if (pos && args.request.kind === "catalog") {
+      const item = config.redemption.catalog.find((i) => i.id === (args.request as { rewardId: string }).rewardId);
+      if (item?.type === "free_shipping") return { kind: "rejected" as const, reason: "not_available_in_store" as const };
+    }
     const result = computeRedemption(config, args.request, {
       balance: fresh.balance,
       cartSubtotalMinor: args.cartSubtotalMinor,
@@ -50,9 +63,15 @@ export async function redeemPoints(
     });
     if (!result.ok) return { kind: "rejected" as const, reason: result.reason };
 
-    const expiresAt = new Date(Date.now() + config.redemption.codeTtlMinutes * 60_000);
-    const amountMinor =
-      result.discount.type === "fixed_amount" ? result.discount.amountMinor : result.discount.estimatedMinor;
+    let discount: DiscountSpec = result.discount;
+    if (pos) {
+      // The cashier app can only apply a fixed amount to the sale, and there is no shipping in store.
+      if (discount.type === "free_shipping") return { kind: "rejected" as const, reason: "not_available_in_store" as const };
+      if (discount.type === "percentage") discount = { type: "fixed_amount", amountMinor: discount.estimatedMinor };
+    }
+    const holdMinutes = pos ? POS_HOLD_MINUTES : config.redemption.codeTtlMinutes;
+    const expiresAt = new Date(Date.now() + holdMinutes * 60_000);
+    const amountMinor = discount.type === "fixed_amount" ? discount.amountMinor : discount.estimatedMinor;
     const redemption = await tx.redemption.create({
       data: {
         shopId: shop.id,
@@ -60,7 +79,7 @@ export async function redeemPoints(
         requestId: args.requestId,
         code: codeFromBytes(randomBytes(10)),
         points: result.pointsToSpend,
-        discountType: result.discount.type,
+        discountType: discount.type,
         amountMinor,
         expiresAt,
       },
@@ -72,11 +91,11 @@ export async function redeemPoints(
         type: "REDEEM",
         points: -result.pointsToSpend,
         idempotencyKey: `redeem:${args.requestId}`,
-        meta: { redemptionId: redemption.id, code: redemption.code, discountType: result.discount.type, amountMinor },
+        meta: { redemptionId: redemption.id, code: redemption.code, discountType: discount.type, amountMinor, channel: pos ? "pos" : "online" },
       },
     });
     const updated = await tx.customer.update({ where: { id: customer.id }, data: { balance: { decrement: result.pointsToSpend } } });
-    return { kind: "reserved" as const, redemption, result, balance: updated.balance };
+    return { kind: "reserved" as const, redemption, discount, balance: updated.balance };
   });
 
   if (reserved.kind === "rejected") return { ok: false, reason: reserved.reason };
@@ -96,8 +115,19 @@ export async function redeemPoints(
   }
 
   // ---- 2. create the code in Shopify; on failure give the points back
-  const { redemption, result } = reserved;
-  const spec: DiscountSpec = result.discount;
+  const { redemption } = reserved;
+  if (pos) {
+    return {
+      ok: true,
+      code: redemption.code,
+      pointsSpent: redemption.points,
+      balance: reserved.balance,
+      expiresAt: redemption.expiresAt.toISOString(),
+      discountType: redemption.discountType,
+      amountMinor: redemption.amountMinor,
+    };
+  }
+  const spec: DiscountSpec = reserved.discount;
   const cfg = config.redemption;
   // Enforce "max % of order" at checkout too: Shopify refuses the code on a cart that's too small.
   const minSubtotalMinor =
@@ -134,7 +164,7 @@ export async function redeemPoints(
 }
 
 /** PENDING -> FAILED/EXPIRED exactly once, returning the reserved points. Safe to call repeatedly. */
-async function returnPoints(redemptionId: string, to: "FAILED" | "EXPIRED", ledgerKey: string) {
+async function returnPoints(redemptionId: string, to: "FAILED" | "EXPIRED", ledgerKey: string, reason?: string) {
   await prisma.$transaction(async (tx: Tx) => {
     const r = await tx.redemption.findUnique({ where: { id: redemptionId } });
     if (!r) return;
@@ -149,7 +179,7 @@ async function returnPoints(redemptionId: string, to: "FAILED" | "EXPIRED", ledg
         type: "REDEEM_REVERSAL",
         points: r.points,
         idempotencyKey: ledgerKey,
-        meta: { redemptionId: r.id, code: r.code, reason: to === "FAILED" ? "discount creation failed" : "code expired unused" },
+        meta: { redemptionId: r.id, code: r.code, reason: reason ?? (to === "FAILED" ? "discount creation failed" : "code expired unused") },
       },
     });
     await tx.customer.update({ where: { id: r.customerId }, data: { balance: { increment: r.points } } });
@@ -214,4 +244,25 @@ export async function maybeSweep(admin: AdminApiContext, shopDomain: string, eve
   } catch (e) {
     console.error("[sweep]", e);
   }
+}
+
+/**
+ * Cashier closes out an in-store redemption: "used" keeps the points spent, "cancel" returns them.
+ * Only for code-less (POS) redemptions; online codes are settled by Shopify's own usage count.
+ */
+export async function settlePosRedemption(
+  shopId: string,
+  redemptionId: string,
+  action: "used" | "cancel"
+): Promise<{ ok: true } | { ok: false; reason: "not_found" | "online_code" | "already_settled" }> {
+  const r = await prisma.redemption.findFirst({ where: { id: redemptionId, shopId } });
+  if (!r) return { ok: false, reason: "not_found" };
+  if (r.shopifyDiscountId) return { ok: false, reason: "online_code" };
+  if (r.status !== "PENDING") return { ok: false, reason: "already_settled" };
+  if (action === "used") {
+    const res = await prisma.redemption.updateMany({ where: { id: r.id, status: "PENDING" }, data: { status: "USED" } });
+    return res.count === 1 ? { ok: true } : { ok: false, reason: "already_settled" };
+  }
+  await returnPoints(r.id, "EXPIRED", `redeem-cancel:${r.id}`, "cancelled at the counter");
+  return { ok: true };
 }

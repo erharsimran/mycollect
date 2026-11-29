@@ -173,25 +173,70 @@ try {
   const s3 = await D.sweepExpiredRedemptions(mockAdmin({ usage: { [secondRow.code]: 1 } }), shopDomain);
   check("expired code that Shopify says was used is NOT refunded", second.ok && s3.markedUsed === 1 && s3.refunded === 0 && (await balanceOf(shop.id, cust(8))) === bal1, s3);
 
-  // ---------------------------------------------------------------- POS redemption (same redeemPoints the POS modal calls)
-  // A till sale has no shipping yet, and the subtotal is the POS cart's: $40 sale,
-  // 500 points -> $5 off, 50% cap -> code only works on a $10+ subtotal.
-  // (Restore the rate + 50% cap: the catalog section above saved a config
-  // without maxPercentOfOrderBp, so the minimum-subtotal assertion would not hold.
-  // The default seeded config has no cap either — the cap comes from the
-  // program save in the earning section above.)
+  // ---------------------------------------------------------------- in-store (POS) redemption
+  const M = await import("../app/shopify-mappers.server");
   await R.saveConfig(shop.id, {
-    ...config,
     timezone: "UTC",
-    redemption: { rate: { points: 100, valueMinor: 100 }, minPoints: 100, stepPoints: 100, maxPercentOfOrderBp: 5000 },
+    earnRules: [{ id: "spend", name: "spend", trigger: "order_paid", reward: { type: "per_currency", rate: { points: 1, perMinor: 100 } } }],
+    redemption: {
+      rate: { points: 100, valueMinor: 100 },
+      minPoints: 100,
+      stepPoints: 100,
+      maxPercentOfOrderBp: 5000,
+      catalog: [
+        { id: "ship", name: "Free shipping", type: "free_shipping", pointsCost: 100 },
+        { id: "ten", name: "10% off", type: "percentage", pointsCost: 200, percentBp: 1000 },
+      ],
+    },
   });
-  const posBefore = await balanceOf(shop.id, cust(8));
-  await R.applyAdjustment({ shopId: shop.id, customerId: (await prisma.customer.findFirstOrThrow({ where: { shopId: shop.id, shopifyCustomerId: cust(8) } })).id, points: 500, reason: "top up", requestId: "topup-8-pos" });
+  const c9 = (await prisma.customer.findFirst({ where: { shopId: shop.id, shopifyCustomerId: cust(9) } })) ?? (await R.applyEarnEvent(shopDomain, order("seed9", cust(9), 1)), await prisma.customer.findFirstOrThrow({ where: { shopId: shop.id, shopifyCustomerId: cust(9) } }));
+  await R.applyAdjustment({ shopId: shop.id, customerId: c9.id, points: 1500, reason: "seed", requestId: "seed-9" });
   const posAdmin = mockAdmin();
-  const pos = await D.redeemPoints(posAdmin, { shopDomain, customerGid: cust(8), requestId: "req-pos-0001", cartSubtotalMinor: 4000, shippingMinor: 0, decimals: 2, request: { kind: "rate", points: 500 } });
-  const posSent = posAdmin.calls.find((c: any) => c.query.includes("discountCodeBasicCreate"))?.variables?.d;
-  check("POS redeem 500 points -> $5 code, balance back to before the top-up", pos.ok && pos.pointsSpent === 500 && pos.balance === posBefore, pos);
-  check("POS code: $5.00, one use, locked to the customer, min subtotal $10.00", posSent?.customerGets?.value?.discountAmount?.amount === "5.00" && posSent?.usageLimit === 1 && posSent?.customerSelection?.customers?.add?.[0] === cust(8) && posSent?.minimumRequirement?.subtotal?.greaterThanOrEqualToSubtotal === "10.00", posSent);
+  const posBase = { shopDomain, customerGid: cust(9), cartSubtotalMinor: 20000, shippingMinor: 0, decimals: 2, channel: "pos" as const };
+
+  const p1 = await D.redeemPoints(posAdmin, { ...posBase, requestId: "pos-req-0001", request: { kind: "rate", points: 600 } });
+  check("POS: 600 points -> $6.00, fixed amount, no Shopify call", p1.ok && p1.amountMinor === 600 && p1.discountType === "fixed_amount" && posAdmin.calls.length === 0, [p1, posAdmin.calls.length]);
+  check("POS: balance down by 600", (await balanceOf(shop.id, cust(9))) === 901, await balanceOf(shop.id, cust(9)));
+  const p1b = await D.redeemPoints(posAdmin, { ...posBase, requestId: "pos-req-0001", request: { kind: "rate", points: 600 } });
+  check("POS: double tap (same request id) charges once", p1.ok && p1b.ok && p1.code === p1b.code && (await balanceOf(shop.id, cust(9))) === 901);
+  const pHold = p1.ok ? await prisma.redemption.findFirstOrThrow({ where: { code: p1.code } }) : null;
+  check("POS: points held ~3h, no Shopify discount id", !!pHold && pHold.shopifyDiscountId === null && pHold.expiresAt.getTime() - Date.now() > 170 * 60_000, pHold);
+
+  const pShip = await D.redeemPoints(posAdmin, { ...posBase, requestId: "pos-req-0002", request: { kind: "catalog", rewardId: "ship" } });
+  check("POS: free shipping refused, nothing charged", !pShip.ok && pShip.reason === "not_available_in_store" && (await balanceOf(shop.id, cust(9))) === 901, pShip);
+  const pPct = await D.redeemPoints(posAdmin, { ...posBase, requestId: "pos-req-0003", request: { kind: "catalog", rewardId: "ten" } });
+  check("POS: 10% off becomes a fixed $20.00 on a $200 sale", pPct.ok && pPct.discountType === "fixed_amount" && pPct.amountMinor === 2000 && (await balanceOf(shop.id, cust(9))) === 701, pPct);
+  const pCap = await D.redeemPoints(posAdmin, { ...posBase, cartSubtotalMinor: 1000, requestId: "pos-req-0004", request: { kind: "rate", points: 700 } });
+  check("POS: $10 sale caps points at 50% ($5.00 = 500 points)", pCap.ok && pCap.pointsSpent === 500 && pCap.amountMinor === 500 && (await balanceOf(shop.id, cust(9))) === 201, pCap);
+
+  // the sale finishes: manual discount named after the code is recognised on the paid order
+  const payload = { discount_codes: [], discount_applications: [{ type: "manual", title: `RewardHub ${p1.ok ? p1.code.toLowerCase() : ""}`, value: "6.0" }, { type: "manual", title: "Staff discount" }] };
+  const codes = M.redemptionCodesFromPayload(payload);
+  check("order payload: our code is found in a manual discount title", p1.ok && codes.length === 1 && codes[0] === p1.code, codes);
+  check("order payload: real discount codes are found too", M.redemptionCodesFromPayload({ discount_codes: [{ code: "rh-abcde-fghjk" }] })[0] === "RH-ABCDE-FGHJK");
+  const usedPos = await D.markRedemptionsUsed(shopDomain, codes, "gid://shopify/Order/pos1");
+  check("POS sale marks the redemption USED", usedPos === 1);
+
+  // cashier buttons
+  const pendingId = async (code: string) => (await prisma.redemption.findFirstOrThrow({ where: { code } })).id;
+  const balBefore = await balanceOf(shop.id, cust(9));
+  const cancel = await D.settlePosRedemption(shop.id, await pendingId(pPct.ok ? pPct.code : ""), "cancel");
+  const cancelAgain = await D.settlePosRedemption(shop.id, await pendingId(pPct.ok ? pPct.code : ""), "cancel");
+  check("cashier cancel returns the points once", cancel.ok && !cancelAgain.ok && (await balanceOf(shop.id, cust(9))) === balBefore + 200, [cancel, cancelAgain]);
+  const done = await D.settlePosRedemption(shop.id, await pendingId(pCap.ok ? pCap.code : ""), "used");
+  const cancelUsed = await D.settlePosRedemption(shop.id, await pendingId(pCap.ok ? pCap.code : ""), "cancel");
+  check("a finished sale can't be cancelled afterwards", done.ok && !cancelUsed.ok && cancelUsed.reason === "already_settled", [done, cancelUsed]);
+  const online = await prisma.redemption.findFirst({ where: { shopId: shop.id, shopifyDiscountId: { not: null } } });
+  const settleOnline = online ? await D.settlePosRedemption(shop.id, online.id, "cancel") : null;
+  check("online codes can't be settled from the counter", !!settleOnline && !settleOnline.ok && settleOnline.reason === "online_code", settleOnline);
+
+  // a POS hold that nobody finished comes back after it expires
+  const stale = await D.redeemPoints(posAdmin, { ...posBase, requestId: "pos-req-0005", request: { kind: "rate", points: 100 } });
+  const staleId = await pendingId(stale.ok ? stale.code : "");
+  await prisma.redemption.update({ where: { id: staleId }, data: { expiresAt: new Date(Date.now() - 3600_000) } });
+  const balStale = await balanceOf(shop.id, cust(9));
+  const swept = await D.sweepExpiredRedemptions(mockAdmin(), shopDomain);
+  check("abandoned in-store hold is returned after it expires", stale.ok && swept.refunded >= 1 && (await balanceOf(shop.id, cust(9))) === balStale + 100, [swept, balStale]);
 
   // ---------------------------------------------------------------- global invariant
   const customers = await prisma.customer.findMany({ where: { shopId: shop.id } });

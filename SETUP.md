@@ -31,3 +31,11 @@ You'd need `npx prisma migrate dev --name init` instead, and `shopify app dev` w
 - shopify.app.toml      scopes + app proxy + webhooks (already set)
 
 See rewardhub-milestone2/README notes in the previous zip for what was tested and what to verify live.
+
+## In-store (Shopify POS)
+- Open the app inside POS (tile "mycollect") and tap **Counter**, or open **Counter** in the admin.
+- Counter picks up the customer on the POS sale (or searches by name/email/phone). A popup asks how much
+  they want to use: round amounts ($5, $10, ...), the most possible, or any amount. It then adds a
+  "RewardHub RH-XXXXX-XXXXX" discount to the sale. Take payment as normal.
+- The sale must have the customer attached, or it earns no points.
+- If the extensions/ folder has anything other than `rewards-widget`, remove it: the app does not use a POS UI extension.

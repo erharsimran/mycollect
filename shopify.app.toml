@@ -6,9 +6,14 @@ application_url = "https://example.com"
 embedded = true
 
 [access_scopes]
+# write_app_proxy: required by Shopify because this app has an app proxy (storefront widget)
 # write_discounts: create single-use discount codes when customers spend points
 # write_products: only needed by the template's demo "generate a product" button; remove with it later
 scopes = "read_customers,read_orders,write_app_proxy,write_discounts,write_products"
+
+[pos]
+# Shows the app as a tile inside Shopify POS (used by the in-store Counter page)
+embedded = true
 
 [app_proxy]
 url = "https://example.com/proxy"
